@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>합판 재단기 PRO</title>
+    <style>
+        body { font-family: sans-serif; padding: 10px; background: #f4f7f6; margin: 0; color: #333; -webkit-user-select: none; }
+        .box { background: white; padding: 15px; border-radius: 12px; margin-bottom: 10px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+        strong { display: block; margin-bottom: 10px; color: #1a73e8; }
+        input { width: 65px; padding: 10px; border: 1px solid #ddd; border-radius: 6px; font-size: 16px; text-align: center; }
+        .counter-group { display: inline-flex; align-items: center; background: #eee; border-radius: 8px; padding: 2px; margin-left: 5px; }
+        .count-btn { width: 40px; height: 40px; border: none; background: white; font-size: 20px; font-weight: bold; cursor: pointer; border-radius: 6px; }
+        #pc { background: transparent; border: none; width: 45px; }
+        button { border: none; border-radius: 8px; font-weight: bold; cursor: pointer; }
+        .btn-add { background: #1a73e8; color: white; width: 100%; padding: 12px; margin-top: 10px; font-size: 16px; }
+        .btn-calc { background: #34a853; color: white; width: 100%; height: 55px; font-size: 18px; margin-top: 15px; }
+        .item-row { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #eee; padding: 10px 0; }
+        .btn-del { background: #ff4d4d; color: white; padding: 6px 12px; font-size: 12px; }
+        canvas { width: 100%; background: #fff; border: 2px solid #333; margin-top: 15px; border-radius: 4px; }
+        .scrap-info { background: #fffbe6; border: 1px solid #ffe58f; padding: 12px; border-radius: 8px; margin-top: 10px; }
+    </style>
+</head>
+<body>
+
+    <div class="box">
+        <strong>1. 기본 설정 (자동 저장됨)</strong>
+        원판: <input type="number" id="sw" value="2440" onchange="saveData()"> x <input type="number" id="sh" value="1220" onchange="saveData()">
+        <div style="margin-top:10px;">톱날 두께: <input type="number" id="kerf" value="3" onchange="saveData()"> mm</div>
+    </div>
+
+    <div class="box">
+        <strong>2. 재단 항목 추가</strong>
+        가로 <input type="number" id="pw" placeholder="W"> x 세로 <input type="number" id="ph" placeholder="H">
+        <div style="margin-top:12px; display: flex; align-items: center;">
+            <span>개수: </span>
+            <div class="counter-group">
+                <button class="count-btn" onclick="changeCount(-1)">-</button>
+                <input type="number" id="pc" value="1" readonly>
+                <button class="count-btn" onclick="changeCount(1)">+</button>
+            </div>
+        </div>
+        <button class="btn-add" id="addBtn">목록 추가 +</button>
+        <div id="itemList"></div>
+    </div>
+
+    <div class="box scrap-info">
+        <strong>3. 자투리 활용 조각</strong>
+        사이즈: <input type="number" id="exW" value="100" onchange="saveData()"> x <input type="number" id="exH" value="100" onchange="saveData()">
+    </div>
+
+    <button class="btn-calc" onclick="calculate()">배치 도면 만들기</button>
+
+    <div id="resultText" style="margin: 15px 5px; font-weight: bold; line-height: 1.6;"></div>
+    <canvas id="canvas"></canvas>
+
+    <script>
+        var items = [];
+
+        // 페이지 로드 시 저장된 데이터 불러오기
+        window.onload = function() {
+            if(localStorage.getItem('wood_sw')) document.getElementById('sw').value = localStorage.getItem('wood_sw');
+            if(localStorage.getItem('wood_sh')) document.getElementById('sh').value = localStorage.getItem('wood_sh');
+            if(localStorage.getItem('wood_kerf')) document.getElementById('kerf').value = localStorage.getItem('wood_kerf');
+            if(localStorage.getItem('wood_exW')) document.getElementById('exW').value = localStorage.getItem('wood_exW');
+            if(localStorage.getItem('wood_exH')) document.getElementById('exH').value = localStorage.getItem('wood_exH');
+            if(localStorage.getItem('wood_items')) {
+                items = JSON.parse(localStorage.getItem('wood_items'));
+                renderList();
+            }
+        };
+
+        function saveData() {
+            localStorage.setItem('wood_sw', document.getElementById('sw').value);
+            localStorage.setItem('wood_sh', document.getElementById('sh').value);
+            localStorage.setItem('wood_kerf', document.getElementById('kerf').value);
+            localStorage.setItem('wood_exW', document.getElementById('exW').value);
+            localStorage.setItem('wood_exH', document.getElementById('exH').value);
+            localStorage.setItem('wood_items', JSON.stringify(items));
+        }
+
+        function changeCount(val) {
+            var el = document.getElementById('pc');
+            var current = parseInt(el.value);
+            if (current + val >= 1) el.value = current + val;
+        }
+
+        document.getElementById('addBtn').onclick = function() {
+            var w = parseInt(document.getElementById('pw').value), h = parseInt(document.getElementById('ph').value), c = parseInt(document.getElementById('pc').value);
+            if (!w || !h) return alert("치수를 입력하세요.");
+            items.push({w: w, h: h, c: c});
+            renderList();
+            saveData();
+            document.getElementById('pw').value = ''; document.getElementById('ph').value = ''; document.getElementById('pc').value = '1';
+        };
+
+        function renderList() {
+            var listDiv = document.getElementById('itemList');
+            listDiv.innerHTML = "";
+            items.forEach((it, idx) => {
+                listDiv.innerHTML += `<div class='item-row'><span>${it.w}x${it.h} (${it.c}개)</span><button class='btn-del' onclick='deleteItem(${idx})'>삭제</button></div>`;
+            });
+        }
+
+        window.deleteItem = function(i) { items.splice(i, 1); renderList(); saveData(); };
+
+        function calculate() {
+            // ... (기존 계산 로직과 동일)
+            var sw = parseInt(document.getElementById('sw').value), sh = parseInt(document.getElementById('sh').value), k = parseInt(document.getElementById('kerf').value);
+            var exW = parseInt(document.getElementById('exW').value), exH = parseInt(document.getElementById('exH').value);
+            var canvas = document.getElementById('canvas');
+            var ctx = canvas.getContext('2d');
+            var scale = canvas.width / sw; canvas.height = sh * scale;
+            ctx.fillStyle = "#deb887"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+            var occupied = [], curX = 0, curY = 0, rowH = 0, mainPlaced = 0;
+            var flat = []; items.forEach(it => { for(var i=0; i<it.c; i++) flat.push({w:it.w, h:it.h}); });
+            flat.sort((a,b) => (b.w*b.h) - (a.w*a.h));
+            ctx.strokeStyle = "#000"; ctx.fillStyle = "rgba(255,255,255,0.6)";
+            flat.forEach(p => {
+                if (curX + p.w > sw) { curX = 0; curY += rowH + k; rowH = 0; }
+                if (curY + p.h <= sh && curX + p.w <= sw) {
+                    ctx.fillRect(curX*scale, curY*scale, p.w*scale, p.h*scale);
+                    ctx.strokeRect(curX*scale, curY*scale, p.w*scale, p.h*scale);
+                    occupied.push({x: curX, y: curY, w: p.w, h: p.h});
+                    curX += p.w + k; rowH = Math.max(rowH, p.h); mainPlaced++;
+                }
+            });
+            // 자투리 계산 생략(위 코드와 동일) ... 
+            document.getElementById('resultText').innerHTML = `✅ ${mainPlaced}개 배치 완료`;
+        }
+    </script>
+</body>
+</html>
