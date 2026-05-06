@@ -32,6 +32,15 @@
         .empty { text-align: center; color: #999; padding: 40px 20px; background: white; border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
         .help { font-size: 11px; color: #888; margin-top: 8px; line-height: 1.5; }
         .err { color: #d93025; font-size: 12px; padding: 6px 0; }
+        details.history { margin-top: 10px; border-top: 1px solid #eee; padding-top: 8px; }
+        details.history summary { font-size: 12px; color: #1a73e8; cursor: pointer; padding: 6px 0; font-weight: bold; outline: none; }
+        .hist-row { display: grid; grid-template-columns: 90px 1fr auto; gap: 8px; padding: 6px 0; font-size: 12px; border-top: 1px dashed #f0f0f0; align-items: center; }
+        .hist-row:first-of-type { border-top: none; }
+        .hist-row span:nth-child(1) { color: #999; }
+        .hist-row span:nth-child(2) { color: #555; }
+        .auto-note { font-size: 11px; color: #888; margin: 6px 0 14px; text-align: center; }
+        .port-hist { background: white; border-radius: 12px; padding: 14px; margin-bottom: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
+        .port-hist summary { font-weight: bold; color: #1a73e8; cursor: pointer; outline: none; font-size: 13px; }
     </style>
 </head>
 <body>
@@ -52,28 +61,76 @@
     </div>
 </div>
 
-<button class="btn-refresh" id="refreshBtn">🔄 시세 새로고침</button>
+<button class="btn-refresh" id="refreshBtn">🔄 시세 새로고침 & 오늘 기록 저장</button>
+<div class="auto-note">새로고침할 때마다 그 날짜의 시가/종가가 자동 저장됩니다 (장 마감 후에 한번 누르면 그날 기록 확정)</div>
 
-<div id="report" style="margin-top: 14px;"></div>
+<div id="report"></div>
 
 <script>
 (function() {
-    var STORAGE_KEY = 'stock_holdings_v1';
+    var STORAGE_KEY = 'stock_holdings_v2';
     var holdings = [];
-    try { holdings = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); } catch(e) {}
+
+    try {
+        var raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+            holdings = JSON.parse(raw);
+        } else {
+            var v1 = localStorage.getItem('stock_holdings_v1');
+            if (v1) {
+                holdings = JSON.parse(v1).map(function(h) {
+                    return { ticker: h.ticker, shares: h.shares, purchase: h.purchase, quote: h.quote, history: [] };
+                });
+            }
+        }
+    } catch(e) {}
+    holdings.forEach(function(h) { if (!h.history) h.history = []; });
 
     function save() {
-        var slim = holdings.map(function(h) {
-            return { ticker: h.ticker, shares: h.shares, purchase: h.purchase, quote: h.quote };
-        });
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(slim));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(holdings));
     }
 
     function fmt(n, currency) {
         if (n == null || isNaN(n)) return '-';
-        var opts = { maximumFractionDigits: 2 };
-        var str = Number(n).toLocaleString('ko-KR', opts);
+        var str = Number(n).toLocaleString('ko-KR', { maximumFractionDigits: 2 });
         return currency ? str + ' ' + currency : str;
+    }
+
+    function todayKey() {
+        var d = new Date();
+        var y = d.getFullYear();
+        var m = String(d.getMonth() + 1).padStart(2, '0');
+        var day = String(d.getDate()).padStart(2, '0');
+        return y + '-' + m + '-' + day;
+    }
+
+    function recordToday(h) {
+        if (!h.quote || h.quote.error) return;
+        var q = h.quote;
+        if (q.open == null || q.close == null) return;
+        var date = todayKey();
+        var diff = q.close - q.open;
+        var diffPct = q.open ? (diff / q.open) * 100 : null;
+        var valueDiff = diff * h.shares;
+        var record = {
+            date: date,
+            open: q.open,
+            close: q.close,
+            diff: diff,
+            diffPct: diffPct,
+            valueDiff: valueDiff,
+            currency: q.currency || '',
+            shares: h.shares
+        };
+        if (!h.history) h.history = [];
+        var idx = -1;
+        for (var i = 0; i < h.history.length; i++) {
+            if (h.history[i].date === date) { idx = i; break; }
+        }
+        if (idx >= 0) h.history[idx] = record;
+        else h.history.push(record);
+        h.history.sort(function(a, b) { return a.date.localeCompare(b.date); });
+        if (h.history.length > 90) h.history = h.history.slice(-90);
     }
 
     async function fetchQuote(ticker) {
@@ -115,15 +172,40 @@
         }
     }
 
+    function escape(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+    }
+
+    function renderStockHistory(h) {
+        if (!h.history || h.history.length === 0) return '';
+        var today = todayKey();
+        var list = h.history.slice().sort(function(a, b) { return b.date.localeCompare(a.date); });
+        var past = list.filter(function(r) { return r.date !== today; });
+        if (past.length === 0) return '';
+        var inner = '';
+        past.slice(0, 30).forEach(function(r) {
+            var c = r.diff >= 0 ? 'up' : 'down';
+            var s = r.diff >= 0 ? '+' : '';
+            var a = r.diff > 0 ? '▲' : r.diff < 0 ? '▼' : '─';
+            inner += '<div class="hist-row"><span>' + r.date + '</span>'
+                + '<span>' + fmt(r.open) + ' → ' + fmt(r.close) + '</span>'
+                + '<span class="' + c + '">' + a + ' ' + s + (r.diffPct != null ? r.diffPct.toFixed(2) + '%' : '-') + '</span></div>';
+        });
+        return '<details class="history"><summary>📅 지난 기록 (' + past.length + '일)</summary>' + inner + '</details>';
+    }
+
     function render() {
         var reportDiv = document.getElementById('report');
         if (holdings.length === 0) {
-            reportDiv.innerHTML = '<div class="empty">📊 종목을 추가하면<br>매일 시가 → 종가 변동을 보여드려요</div>';
+            reportDiv.innerHTML = '<div class="empty">📊 종목을 추가하면<br>매일 시가 → 종가 변동을 자동 저장해드려요</div>';
             return;
         }
 
         var totalOpen = 0, totalClose = 0;
         var html = '';
+        var today = todayKey();
 
         holdings.forEach(function(h, i) {
             var q = h.quote;
@@ -134,6 +216,7 @@
                     + '<span class="name">' + h.shares + '주</span></div>'
                     + '<button class="btn-del" data-idx="' + i + '">삭제</button></div>'
                     + (q && q.error ? '<div class="err">⚠️ ' + escape(q.error) + '</div>' : '<div class="loading">시세 불러오는 중...</div>')
+                    + renderStockHistory(h)
                     + '</div>';
                 return;
             }
@@ -158,11 +241,12 @@
                 + '</div>'
                 + '<button class="btn-del" data-idx="' + i + '">삭제</button>'
                 + '</div>'
-                + '<div class="price-row"><span>시가</span><span><b>' + fmt(open, q.currency) + '</b></span></div>'
-                + '<div class="price-row"><span>종가</span><span><b>' + fmt(close, q.currency) + '</b></span></div>'
+                + '<div class="price-row"><span>오늘 시가</span><span><b>' + fmt(open, q.currency) + '</b></span></div>'
+                + '<div class="price-row"><span>오늘 종가</span><span><b>' + fmt(close, q.currency) + '</b></span></div>'
                 + '<div class="price-row"><span>주당 변동</span><span class="' + cls + '">' + arrow + ' ' + sign + fmt(diff) + (diffPct != null ? ' (' + sign + diffPct.toFixed(2) + '%)' : '') + '</span></div>'
-                + '<div class="price-row"><span>평가 차이</span><span class="' + cls + '">' + sign + fmt(valueDiff, q.currency) + '</span></div>'
+                + '<div class="price-row"><span>오늘 평가차이</span><span class="' + cls + '">' + sign + fmt(valueDiff, q.currency) + '</span></div>'
                 + (h.purchase ? '<div class="price-row"><span>매수가 대비</span><span class="' + (close >= h.purchase ? 'up' : 'down') + '">' + (close >= h.purchase ? '+' : '') + fmt((close - h.purchase) * h.shares, q.currency) + '</span></div>' : '')
+                + renderStockHistory(h)
                 + '</div>';
         });
 
@@ -170,31 +254,52 @@
         var totalPct = totalOpen ? (totalDiff / totalOpen) * 100 : 0;
         var sumSign = totalDiff >= 0 ? '+' : '';
         var sumArrow = totalDiff > 0 ? '▲' : totalDiff < 0 ? '▼' : '─';
-        var today = new Date().toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' });
+        var todayLabel = new Date().toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' });
+
+        var dateMap = {};
+        holdings.forEach(function(h) {
+            (h.history || []).forEach(function(r) {
+                if (!dateMap[r.date]) dateMap[r.date] = { date: r.date, valueDiff: 0, count: 0 };
+                dateMap[r.date].valueDiff += (r.valueDiff || 0);
+                dateMap[r.date].count++;
+            });
+        });
+        var portHist = Object.keys(dateMap).map(function(k) { return dateMap[k]; })
+            .sort(function(a,b) { return b.date.localeCompare(a.date); });
+
+        var portHistHtml = '';
+        if (portHist.length > 1) {
+            portHistHtml = '<details class="port-hist"><summary>📅 전체 일별 손익 기록 (' + portHist.length + '일)</summary>';
+            portHist.slice(0, 30).forEach(function(r) {
+                var c = r.valueDiff >= 0 ? 'up' : 'down';
+                var s = r.valueDiff >= 0 ? '+' : '';
+                var a = r.valueDiff > 0 ? '▲' : r.valueDiff < 0 ? '▼' : '─';
+                var label = r.date === today ? r.date + ' (오늘)' : r.date;
+                portHistHtml += '<div class="hist-row"><span>' + label + '</span>'
+                    + '<span>' + r.count + '개 종목</span>'
+                    + '<span class="' + c + '">' + a + ' ' + s + fmt(r.valueDiff) + '</span></div>';
+            });
+            portHistHtml += '</details>';
+        }
 
         reportDiv.innerHTML =
             '<div class="summary">'
-            + '<div class="small">' + today + ' · 시가 → 종가</div>'
+            + '<div class="small">' + todayLabel + ' · 오늘 시가 → 종가</div>'
             + '<div class="summary-big">' + sumArrow + ' ' + sumSign + fmt(totalDiff) + '</div>'
             + '<div class="small">시가합계 ' + fmt(totalOpen) + ' → 종가합계 ' + fmt(totalClose) + ' (' + sumSign + totalPct.toFixed(2) + '%)</div>'
             + '</div>'
+            + portHistHtml
             + html;
 
         Array.prototype.forEach.call(reportDiv.querySelectorAll('.btn-del'), function(btn) {
             btn.addEventListener('click', function() {
                 var idx = parseInt(btn.getAttribute('data-idx'), 10);
-                if (confirm('삭제할까요?')) {
+                if (confirm('이 종목과 모든 기록을 삭제할까요?')) {
                     holdings.splice(idx, 1);
                     save();
                     render();
                 }
             });
-        });
-    }
-
-    function escape(s) {
-        return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
-            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
         });
     }
 
@@ -204,10 +309,11 @@
         btn.disabled = true;
         await Promise.all(holdings.map(async function(h) {
             h.quote = await fetchQuote(h.ticker);
+            recordToday(h);
         }));
         save();
         render();
-        btn.textContent = '🔄 시세 새로고침';
+        btn.textContent = '🔄 시세 새로고침 & 오늘 기록 저장';
         btn.disabled = false;
     }
 
@@ -219,7 +325,7 @@
             alert('티커와 주식 수를 입력하세요');
             return;
         }
-        holdings.push({ ticker: ticker, shares: shares, purchase: isNaN(purchase) ? null : purchase, quote: null });
+        holdings.push({ ticker: ticker, shares: shares, purchase: isNaN(purchase) ? null : purchase, quote: null, history: [] });
         save();
         document.getElementById('ticker').value = '';
         document.getElementById('shares').value = '';
